@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: openmediavault-bcachefs\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-06-18 01:12+0000\n"
+"POT-Creation-Date: 2026-11-29 23:41+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -18,6 +18,9 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 
 msgid "'Snapshots' keeps the N most recent; time units delete snapshots older than N days/weeks/months/years."
+msgstr ""
+
+msgid "A prebuilt bcachefs module from module.bcachefs.org is installed for your running kernel ({{ kernelVersion }}, {{ arch }}). No local build is required."
 msgstr ""
 
 msgid "Add"
@@ -65,6 +68,9 @@ msgstr ""
 msgid "Bcachefs"
 msgstr ""
 
+msgid "Bring online"
+msgstr ""
+
 msgid "CRC32c (default)"
 msgstr ""
 
@@ -81,6 +87,18 @@ msgid "Checksum"
 msgstr ""
 
 msgid "Checksum algorithm for data and metadata integrity verification. Disabled automatically when NoCOW is enabled."
+msgstr ""
+
+msgid "Clear all damage records"
+msgstr ""
+
+msgid "Clear damage record"
+msgstr ""
+
+msgid "Clear every damage record on this filesystem? Afterwards there is no record of which files lost data."
+msgstr ""
+
+msgid "Clear the damage record for the selected file? Do this once you have restored or replaced it. The data that was lost is not recovered."
 msgstr ""
 
 msgid "Comment"
@@ -113,7 +131,13 @@ msgstr ""
 msgid "Created subvolume."
 msgstr ""
 
+msgid "DKMS is installed but no bcachefs module was built for your running kernel ({{ kernelVersion }}, {{ arch }}). Check the build log under /var/lib/dkms/bcachefs/*/build/make.log — the usual cause is missing or mismatched kernel headers for this kernel."
+msgstr ""
+
 msgid "Daily"
+msgstr ""
+
+msgid "Damaged files"
 msgstr ""
 
 msgid "Data Integrity"
@@ -128,10 +152,19 @@ msgstr ""
 msgid "December"
 msgstr ""
 
+msgid "Degraded"
+msgstr ""
+
+msgid "Details"
+msgstr ""
+
 msgid "Device"
 msgstr ""
 
 msgid "Devices"
+msgstr ""
+
+msgid "Devices that can fail together (same enclosure, controller or power supply) should share a failure domain; bcachefs never keeps two copies of the same data in one domain. Leave empty to make the device its own failure domain."
 msgstr ""
 
 msgid "Disable COW"
@@ -182,6 +215,9 @@ msgstr ""
 msgid "Erasure coding"
 msgstr ""
 
+msgid "Errors"
+msgstr ""
+
 msgid "Evacuate (move data off)"
 msgstr ""
 
@@ -195,6 +231,18 @@ msgid "Every N hour"
 msgstr ""
 
 msgid "Every N minute"
+msgstr ""
+
+msgid "Failure domain"
+msgstr ""
+
+msgid "Failure domain reporting requires a newer bcachefs-tools."
+msgstr ""
+
+msgid "Failure domain updated."
+msgstr ""
+
+msgid "Failure domains"
 msgstr ""
 
 msgid "February"
@@ -212,10 +260,16 @@ msgstr ""
 msgid "Friday"
 msgstr ""
 
+msgid "Full path"
+msgstr ""
+
 msgid "General"
 msgstr ""
 
 msgid "Group 1 Devices"
+msgstr ""
+
+msgid "Group 1 Failure Domain"
 msgstr ""
 
 msgid "Group 1 Name"
@@ -224,10 +278,16 @@ msgstr ""
 msgid "Group 2 Devices"
 msgstr ""
 
+msgid "Group 2 Failure Domain"
+msgstr ""
+
 msgid "Group 2 Name"
 msgstr ""
 
 msgid "Group 3 Devices"
+msgstr ""
+
+msgid "Group 3 Failure Domain"
 msgstr ""
 
 msgid "Group 3 Name"
@@ -255,6 +315,9 @@ msgid "June"
 msgstr ""
 
 msgid "Keep"
+msgstr ""
+
+msgid "Kernel module"
 msgstr ""
 
 msgid "Label"
@@ -299,6 +362,9 @@ msgstr ""
 msgid "Minute"
 msgstr ""
 
+msgid "Missing device timeout"
+msgstr ""
+
 msgid "Monday"
 msgstr ""
 
@@ -312,6 +378,15 @@ msgid "Mountpoint"
 msgstr ""
 
 msgid "Name"
+msgstr ""
+
+msgid "No"
+msgstr ""
+
+msgid "No bcachefs kernel module is installed for your running kernel ({{ kernelVersion }}, {{ arch }}). Apply changes to install one — a prebuilt module where available, otherwise DKMS."
+msgstr ""
+
+msgid "No damage is recorded for this file."
 msgstr ""
 
 msgid "None"
@@ -332,7 +407,19 @@ msgstr ""
 msgid "Only alphanumeric characters, hyphens, and underscores are allowed."
 msgstr ""
 
+msgid "Only letters, digits, '.', '_' and '-' are allowed."
+msgstr ""
+
+msgid "Only letters, digits, '_' and '-' are allowed."
+msgstr ""
+
 msgid "Only send an email if the job exits with an error."
+msgstr ""
+
+msgid "Optional failure domain (e.g. the enclosure or controller the device is attached to). bcachefs never keeps two copies of the same data in one failure domain. Leave empty to make the device its own failure domain."
+msgstr ""
+
+msgid "Optional failure domain for every device in this group (e.g. the enclosure or controller they share). bcachefs never keeps two copies of the same data in one failure domain. Leave empty to make each device its own failure domain."
 msgstr ""
 
 msgid "Optional label group to place this device in (e.g. 'hdd.hdd3') for tiering. Leave empty for no group."
@@ -362,6 +449,9 @@ msgstr ""
 msgid "Permanently remove this device from the filesystem? Its data is migrated to the remaining devices first, which can take a long time and requires enough free space."
 msgstr ""
 
+msgid "Policy for writes that cannot get the configured number of replicas because devices are missing or failing. Degraded is the bcachefs default. No fails such writes instead of writing fewer copies."
+msgstr ""
+
 msgid "Prefix"
 msgstr ""
 
@@ -372,6 +462,12 @@ msgid "Read-only"
 msgstr ""
 
 msgid "Read-only snapshot"
+msgstr ""
+
+msgid "Recorded damage"
+msgstr ""
+
+msgid "Refresh"
 msgstr ""
 
 msgid "Remove device"
@@ -398,6 +494,9 @@ msgstr ""
 msgid "Saturday"
 msgstr ""
 
+msgid "Save"
+msgstr ""
+
 msgid "Save the passphrase to a root-only key file so the filesystem unlocks automatically at boot. The key is stored in /etc/bcachefs/keys/."
 msgstr ""
 
@@ -411,6 +510,9 @@ msgid "Scrub Jobs"
 msgstr ""
 
 msgid "Scrub started."
+msgstr ""
+
+msgid "Seconds to wait at mount for member devices that have not appeared yet (e.g. slow USB or SAS enclosures) before mounting degraded. 0 uses the built-in default."
 msgstr ""
 
 msgid "Select a device ..."
@@ -437,7 +539,10 @@ msgstr ""
 msgid "September"
 msgstr ""
 
-msgid "Set failed"
+msgid "Set failed / evacuating"
+msgstr ""
+
+msgid "Set failure domain"
 msgstr ""
 
 msgid "Set read-only"
@@ -450,6 +555,9 @@ msgid "Settings"
 msgstr ""
 
 msgid "Size"
+msgstr ""
+
+msgid "Slot"
 msgstr ""
 
 msgid "Snapshot"
@@ -479,6 +587,18 @@ msgstr ""
 msgid "Sunday"
 msgstr ""
 
+msgid "Take offline"
+msgstr ""
+
+msgid "Take this device offline? The filesystem keeps running without it, with reduced redundancy, until it is brought back online. Data that has no other copy becomes unavailable."
+msgstr ""
+
+msgid "The bcachefs module is built locally with DKMS for your running kernel ({{ kernelVersion }}, {{ arch }}) and rebuilds on every kernel update. Prebuilt modules are published for Debian amd64 and arm64 kernels, so the Proxmox kernel always uses DKMS. The module builds as C and needs only the matching kernel headers — no Rust toolchain is required."
+msgstr ""
+
+msgid "The bcachefs module is installed but not currently loaded. A reboot may be required to load it."
+msgstr ""
+
 msgid "The field should only contain * or a comma separated list of values."
 msgstr ""
 
@@ -501,6 +621,9 @@ msgid "The passphrases do not match."
 msgstr ""
 
 msgid "The selected device will be wiped and added to the chosen filesystem. If a device is not listed, it already contains a file system or partitions; wipe it first under Storage > Disks."
+msgstr ""
+
+msgid "The superblock of an encrypted filesystem cannot be shown without its passphrase (show-super: "
 msgstr ""
 
 msgid "Thursday"
@@ -539,13 +662,19 @@ msgstr ""
 msgid "Weekly"
 msgstr ""
 
+msgid "What losing each failure domain would cost. Devices without a failure domain are their own. Any 'lost' data means copies are not separated across failure domains."
+msgstr ""
+
 msgid "Write data in-place when possible. Improves performance for databases and VM image storage. Implicitly disables checksums, compression, and encryption."
+msgstr ""
+
+msgid "Write when degraded"
 msgstr ""
 
 msgid "Yearly"
 msgstr ""
 
-msgid "bcachefs-kernel-dkms requires kernel 6.16 or newer. Your running kernel ({{ kernelVersion }}) is not supported — the DKMS module will not be installed. Upgrade your kernel and reboot to enable bcachefs."
+msgid "Yes"
 msgstr ""
 
 msgid "bcachefs-tools-release — stable builds (best for production use)"
@@ -557,10 +686,16 @@ msgstr ""
 msgid "days"
 msgstr ""
 
+msgid "evacuating"
+msgstr ""
+
 msgid "failed"
 msgstr ""
 
 msgid "months"
+msgstr ""
+
+msgid "offline"
 msgstr ""
 
 msgid "ro"
