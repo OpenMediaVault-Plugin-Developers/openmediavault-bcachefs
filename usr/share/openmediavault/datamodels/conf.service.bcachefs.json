@@ -11,6 +11,11 @@
       "type": "string",
       "default": "bcachefs-tools-release"
     },
+    "modulebuild": {
+      "type": "string",
+      "enum": ["dkms", "container"],
+      "default": "dkms"
+    },
     "snapshotjobs": {
       "type": "object",
       "properties": {

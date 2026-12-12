@@ -33,6 +33,20 @@ case "$1" in
     fi
   ;;
 
+  triggered)
+    # bcachefs-tools changed. In container mode nothing rebuilds the module
+    # the way DKMS would, so rebuild it for the new version once this dpkg
+    # run is over (fetching the source needs apt). A failure leaves the
+    # module dirty, so the next Apply retries.
+    if grep -qs '^BCACHEFS_MODULE_BUILD=container' /etc/default/omv-bcachefs; then
+      omv_module_set_dirty bcachefs || true
+      if command -v systemd-run >/dev/null 2>&1; then
+        systemd-run --quiet --on-active=120 --unit=omv-bcachefs-module-rebuild \
+          /usr/sbin/omv-salt deploy run --no-color bcachefs >/dev/null 2>&1 || true
+      fi
+    fi
+  ;;
+
   abort-upgrade|abort-remove|abort-deconfigure)
   ;;
 

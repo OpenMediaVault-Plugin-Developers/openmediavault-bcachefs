@@ -1,0 +1,32 @@
+#!/bin/bash
+# Kernel headers postinst hook: in container mode, build the bcachefs module
+# once a kernel's headers are installed.
+#
+# A kernel image's postinst.d hook (../postinst.d/zz-omv-bcachefs) can run
+# before that kernel's headers are configured, and the container build needs
+# them; DKMS has the same problem and solves it the same way.
+#
+# Hook arguments: $1 = kernel version.
+
+set -e
+
+KVER="${1:-}"
+[ -n "$KVER" ] || exit 0
+[ -d "/lib/modules/$KVER" ] || exit 0
+
+BCACHEFS_MODULE_BUILD=
+# shellcheck disable=SC1091
+[ -r /etc/default/omv-bcachefs ] && . /etc/default/omv-bcachefs
+[ "$BCACHEFS_MODULE_BUILD" = container ] || exit 0
+
+# Already provisioned (by the image hook, or a prebuilt module): nothing to do.
+# omv-bcachefs-module repeats the check; this just avoids its network lookup.
+if [ -f "/lib/modules/$KVER/updates/bcachefs.ko" ]; then
+    exit 0
+fi
+
+/usr/sbin/omv-bcachefs-module install "$KVER" || \
+    echo "zz-omv-bcachefs: no bcachefs module for kernel $KVER;" \
+         "see /var/lib/omv-bcachefs/build/$KVER.log" >&2
+
+exit 0

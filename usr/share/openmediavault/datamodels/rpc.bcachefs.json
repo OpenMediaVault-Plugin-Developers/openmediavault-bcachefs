@@ -39,6 +39,11 @@
           "type": "string",
           "enum": ["bcachefs-tools-release", "bcachefs-tools-snapshot"],
           "required": true
+        },
+        "modulebuild": {
+          "type": "string",
+          "enum": ["dkms", "container"],
+          "required": true
         }
       }
     }

@@ -1,4 +1,5 @@
 etc/kernel/postinst.d/* etc/kernel/postinst.d/
+etc/kernel/header_postinst.d/* etc/kernel/header_postinst.d/
 lib/systemd/system/* lib/systemd/system/
 srv/* srv/
 usr/sbin/* usr/sbin/

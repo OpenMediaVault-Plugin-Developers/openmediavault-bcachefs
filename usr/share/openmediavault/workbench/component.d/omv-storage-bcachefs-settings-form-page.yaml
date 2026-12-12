@@ -25,7 +25,7 @@ data:
               arg1: prebuilt
       - type: hint
         hintType: info
-        text: _("The bcachefs module is built locally with DKMS for your running kernel ({{ kernelVersion }}, {{ arch }}) and rebuilds on every kernel update. Prebuilt modules are published for Debian amd64 and arm64 kernels, so the Proxmox kernel always uses DKMS. The module builds as C and needs only the matching kernel headers — no Rust toolchain is required.")
+        text: _("The bcachefs module is built locally with DKMS for your running kernel ({{ kernelVersion }}, {{ arch }}) and rebuilds on every kernel update. Prebuilt modules are published for Debian amd64 and arm64 kernels, so the Proxmox kernel always uses DKMS. Since bcachefs 1.40 the module is written in Rust, so besides the matching kernel headers the build needs rustc 1.89 or newer, the matching rust-src and bindgen.")
         modifiers:
           - type: hidden
             constraint:
@@ -41,7 +41,7 @@ data:
                   prop: moduleBuilt
       - type: hint
         hintType: error
-        text: _("DKMS is installed but no bcachefs module was built for your running kernel ({{ kernelVersion }}, {{ arch }}). Check the build log under /var/lib/dkms/bcachefs/*/build/make.log — the usual cause is missing or mismatched kernel headers for this kernel.")
+        text: _("DKMS is installed but no bcachefs module was built for your running kernel ({{ kernelVersion }}, {{ arch }}). Since bcachefs 1.40 the module needs rustc 1.89 or newer, the matching rust-src, bindgen and the kernel headers; Debian 13 ships rustc 1.85. Build logs are under /var/lib/dkms/bcachefs/. Setting the local build to Container builds the module with its own toolchain instead.")
         modifiers:
           - type: hidden
             constraint:
@@ -51,6 +51,57 @@ data:
                 arg0:
                   prop: moduleSource
                 arg1: dkms
+              arg1:
+                operator: truthy
+                arg0:
+                  prop: moduleBuilt
+      - type: hint
+        hintType: error
+        text: "{{ buildError }}"
+        modifiers:
+          - type: hidden
+            constraint:
+              operator: falsy
+              arg0:
+                prop: buildError
+      - type: hint
+        hintType: error
+        text: _("The bcachefs-kernel-dkms package did not finish installing, usually because the module build failed. Once the cause is fixed, run 'dpkg --configure -a' as root.")
+        modifiers:
+          - type: hidden
+            constraint:
+              operator: ne
+              arg0:
+                prop: dkmsState
+              arg1: failed
+      - type: hint
+        hintType: info
+        text: _("The bcachefs module for your running kernel ({{ kernelVersion }}, {{ arch }}) was built locally in a container, which carries its own Rust toolchain. It is rebuilt when a kernel or bcachefs-tools is updated.")
+        modifiers:
+          - type: hidden
+            constraint:
+              operator: or
+              arg0:
+                operator: ne
+                arg0:
+                  prop: moduleSource
+                arg1: container
+              arg1:
+                operator: falsy
+                arg0:
+                  prop: moduleBuilt
+      - type: hint
+        hintType: error
+        text: _("No bcachefs module has been built in a container for your running kernel ({{ kernelVersion }}, {{ arch }}). Apply changes to build one. The first build also creates the toolchain image and takes several minutes.")
+        modifiers:
+          - type: hidden
+            constraint:
+              operator: or
+              arg0:
+                operator: ne
+                arg0:
+                  prop: moduleSource
+                arg1: container
               arg1:
                 operator: truthy
                 arg0:
@@ -80,6 +131,17 @@ data:
                 operator: falsy
                 arg0:
                   prop: moduleBuilt
+      - type: select
+        name: modulebuild
+        label: _("Local build")
+        value: "dkms"
+        hint: _("How to build the module when no prebuilt one matches your kernel, as on Proxmox. DKMS builds on the host and needs a Rust toolchain newer than Debian 13 provides. Container builds in Docker, or in Podman (installed if neither is present), with its own toolchain; the kernel headers are installed for you. Takes effect on the next Apply.")
+        store:
+          data:
+            - ["dkms", _("DKMS (bcachefs-kernel-dkms)")]
+            - ["container", _("Container (Docker or Podman)")]
+        validators:
+          required: true
       - type: divider
         title: _("Repository")
       - type: select

@@ -1,0 +1,23 @@
+# Toolchain image for building the bcachefs kernel module (bcachefs-tools
+# 1.40+, Rust) without installing a Rust toolchain on the host. Built and
+# tagged by omv-bcachefs-module; the tag carries a hash of this file, so
+# editing it causes a rebuild.
+#
+# - trixie, so gcc matches the one Debian and Proxmox kernels are built with.
+# - rustc-web/rust-web-src: trixie's newer rustc (the module needs >= 1.89;
+#   plain rustc is 1.85).
+# - dwarves: pahole, for module BTF like the kernel's own.
+# - bindgen-cli from crates.io: trixie's bindgen 0.71 emits a field named
+#   `gen`, a reserved keyword in Rust 2024, and the build fails.
+FROM debian:trixie
+
+ARG BINDGEN_VERSION=0.73.2
+
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      rustc-web cargo-web rust-web-src libclang-dev \
+      gcc-14 gcc make bc libelf-dev kmod xz-utils dwarves ca-certificates \
+ && cargo install --locked --root /usr/local bindgen-cli --version "${BINDGEN_VERSION}" \
+ && rm -rf /root/.cargo /var/lib/apt/lists/*
+
+WORKDIR /build

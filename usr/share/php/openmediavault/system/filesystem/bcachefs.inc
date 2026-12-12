@@ -314,6 +314,71 @@ class Bcachefs extends Filesystem {
 	}
 
 	/**
+	 * Oldest rustc the bcachefs kernel module builds with (bcachefs-tools
+	 * 1.40 and newer; fs/Makefile.rust RUSTC_MIN).
+	 */
+	public const RUSTC_MIN = "1.89.0";
+
+	/**
+	 * Classify a `dpkg-query -W -f='${Status}'` value for the DKMS package.
+	 *
+	 * @param string $status e.g. "install ok installed".
+	 * @return string "installed", "failed" (unpacked or half-configured,
+	 *   typically a failed DKMS build in postinst) or "absent".
+	 */
+	public static function parseDpkgStatus(string $status): string {
+		$words = preg_split('/\s+/', trim($status));
+		$state = end($words) ?: '';
+		switch ($state) {
+		case 'installed':
+		case 'triggers-awaited':
+		case 'triggers-pending':
+			return 'installed';
+		case 'unpacked':
+		case 'half-configured':
+		case 'half-installed':
+			return 'failed';
+		default:
+			return 'absent';
+		}
+	}
+
+	/**
+	 * Pull the reason for a failed module build out of a DKMS make.log.
+	 * Prefers bcachefs's own "bcachefs requires Rust ..." message, which
+	 * lists everything missing; otherwise the first compiler/make error.
+	 *
+	 * @param array $lines The log, one line per element.
+	 * @return string The reason, or "" if none was found.
+	 */
+	public static function parseDkmsBuildError(array $lines): string {
+		$first = '';
+		foreach ($lines as $line) {
+			$line = trim($line);
+			if (preg_match('/(bcachefs requires Rust\..*?)(\s*\.\s*Stop\.)?$/',
+					$line, $m))
+				return $m[1];
+			if ('' === $first && preg_match(
+					'/(\berror(\[E\d+\])?:|\*\*\*.*Stop\.)/i', $line))
+				$first = $line;
+		}
+		return $first;
+	}
+
+	/**
+	 * Check `rustc --version` output against RUSTC_MIN.
+	 *
+	 * @param string $versionOutput e.g. "rustc 1.85.1 (4eb161250 2025-03-15)".
+	 * @return string|null The version found if older than RUSTC_MIN,
+	 *   "" if rustc is missing or unparsable, NULL if it is new enough.
+	 */
+	public static function rustcTooOld(string $versionOutput): ?string {
+		if (!preg_match('/^rustc (\d+\.\d+\.\d+)/', trim($versionOutput), $m))
+			return '';
+		return version_compare($m[1], self::RUSTC_MIN, '<') ? $m[1] : NULL;
+	}
+
+	/**
 	 * Convert a bcachefs human-readable size ("512k", "1.00M", "4096")
 	 * into bytes. Units are powers of 1024.
 	 *

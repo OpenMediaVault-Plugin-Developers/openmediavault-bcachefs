@@ -1,6 +1,11 @@
 openmediavault-bcachefs (8.0.1) UNRELEASED; urgency=medium
 
   * Use prebuilt kernel modules if available
+  * Add a container build option for the kernel module: bcachefs 1.40 is
+    Rust and needs a newer toolchain than Debian 13 has, so the module can
+    be built in Docker or Podman instead of with DKMS
+  * Report why a DKMS build failed, including a half-configured
+    bcachefs-kernel-dkms package, on the settings page
   * Improve kernel module building
   * Don't report offline members as device files
   * Add a damaged files view

@@ -395,6 +395,57 @@ namespace {
 	check("still no 'ssd' when given a device", false,
 		in_array('ssd', $backend->getFstabMntOptions(new \stdClass()), true));
 
+	echo "\n=== parseDpkgStatus ===\n";
+
+	check("installed", 'installed',
+		Bcachefs::parseDpkgStatus("install ok installed"));
+	check("half-configured is failed", 'failed',
+		Bcachefs::parseDpkgStatus("install ok half-configured"));
+	check("unpacked is failed", 'failed',
+		Bcachefs::parseDpkgStatus("install ok unpacked\n"));
+	check("triggers-pending counts as installed", 'installed',
+		Bcachefs::parseDpkgStatus("install ok triggers-pending"));
+	check("removed with config files is absent", 'absent',
+		Bcachefs::parseDpkgStatus("deinstall ok config-files"));
+	check("not installed is absent", 'absent',
+		Bcachefs::parseDpkgStatus(""));
+
+	echo "\n=== parseDkmsBuildError ===\n";
+
+	$rustErr = "bcachefs requires Rust. Can't use the kernel's Rust: kernel " .
+		"7.3.8-1-pve's Rust is older than 7.4. Can't build bcachefs' own " .
+		"copy either: rustc 1.85.1 is older than 1.89.0";
+	check("bcachefs's Rust message, without make's Stop", $rustErr,
+		Bcachefs::parseDkmsBuildError([
+			"make -C /lib/modules/7.3.8-1-pve/build M=/var/lib/dkms/bcachefs/1.40.0/build modules",
+			"/var/lib/dkms/bcachefs/1.40.0/build/src/fs/bcachefs/Makefile.rust:64: *** " .
+				$rustErr . ".  Stop.",
+			"make: *** [Makefile:2010: /var/lib/dkms/bcachefs/1.40.0/build] Error 2",
+		]));
+	check("first compiler error otherwise",
+		"error[E0425]: cannot find value `x` in this scope",
+		Bcachefs::parseDkmsBuildError([
+			"  RUSTC [M] mod.o",
+			"error[E0425]: cannot find value `x` in this scope",
+			"error: aborting due to 1 previous error",
+		]));
+	check("container engine errors are upper case",
+		"ERROR: failed to solve: debian:trixie: failed to resolve source metadata",
+		Bcachefs::parseDkmsBuildError([
+			"omv-bcachefs container build for kernel 7.3.8-1-pve",
+			"ERROR: failed to solve: debian:trixie: failed to resolve source metadata",
+		]));
+	check("clean log", '',
+		Bcachefs::parseDkmsBuildError(["  LD [M]  bcachefs.ko", "make: Leaving directory"]));
+
+	echo "\n=== rustcTooOld ===\n";
+
+	check("trixie rustc is too old", '1.85.1',
+		Bcachefs::rustcTooOld("rustc 1.85.1 (4eb161250 2025-03-15) (built from a source tarball)\n"));
+	check("minimum is fine", NULL, Bcachefs::rustcTooOld("rustc 1.89.0 (29483883e 2025-08-04)"));
+	check("newer is fine", NULL, Bcachefs::rustcTooOld("rustc 1.96.0"));
+	check("missing rustc", '', Bcachefs::rustcTooOld(""));
+
 	echo "\n$pass passed, $fail failed\n";
 	exit($fail === 0 ? 0 : 1);
 }

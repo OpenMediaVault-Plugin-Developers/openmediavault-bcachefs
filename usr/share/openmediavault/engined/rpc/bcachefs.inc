@@ -82,34 +82,46 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
         $arch = trim(shell_exec('dpkg --print-architecture 2>/dev/null') ?: '');
 
         // bcachefs is no longer maintained in mainline, so the module always
-        // comes from one of two out-of-tree providers. Report which one is in
-        // effect for the running kernel so the UI can explain the situation.
-        //   prebuilt - a precompiled .ko from module.bcachefs.org (installed to
-        //              updates/bcachefs.ko by omv-bcachefs-module).
-        //   dkms     - built locally by bcachefs-kernel-dkms (installs under
-        //              updates/dkms/), required for arm64 and the Proxmox kernel.
-        //   none     - no module yet; Apply changes to install one.
+        // comes from one of three out-of-tree providers. Report which one is
+        // in effect for the running kernel so the UI can explain the situation.
+        //   prebuilt  - a precompiled .ko from module.bcachefs.org (installed
+        //               to updates/bcachefs.ko by omv-bcachefs-module).
+        //   container - built by omv-bcachefs-module in a Docker or Podman
+        //               container, also installed to updates/bcachefs.ko; the
+        //               marker beside it reads "container:<tools version>".
+        //               Also reported in container mode while no module is
+        //               there yet.
+        //   dkms      - built locally by bcachefs-kernel-dkms (installs under
+        //               updates/dkms/).
+        //   none      - no module yet; Apply changes to install one.
+        $moduleBuild = $obj->get("modulebuild") ?: "dkms";
         $moduleLoaded = ('1' === trim(shell_exec(
             "lsmod | awk '\$1 == \"bcachefs\" { print 1; exit }'") ?: ''));
-        $prebuilt = ('' !== $kernelRelease) && file_exists(
-            "/lib/modules/{$kernelRelease}/updates/bcachefs.ko");
-        $dkmsInstalled = (false !== strpos(trim(shell_exec(
-            "dpkg-query -W -f='\${Status}' bcachefs-kernel-dkms 2>/dev/null") ?: ''),
-            'install ok installed'));
+        $updates = "/lib/modules/{$kernelRelease}/updates";
+        $prebuilt = ('' !== $kernelRelease) && file_exists("{$updates}/bcachefs.ko");
+        $marker = trim(@file_get_contents("{$updates}/.bcachefs-prebuilt-version") ?: '');
+        $containerBuilt = $prebuilt && (0 === strpos($marker, 'container:'));
+        // "failed" is a package left unpacked or half-configured, which is
+        // what a DKMS build failing in postinst leaves behind.
+        $dkmsState = \OMV\System\Filesystem\Bcachefs::parseDpkgStatus(
+            shell_exec("dpkg-query -W -f='\${Status}' bcachefs-kernel-dkms 2>/dev/null") ?: '');
 
-        if ($prebuilt) {
+        if ($containerBuilt) {
+            $moduleSource = 'container';
+        } elseif ($prebuilt) {
             $moduleSource = 'prebuilt';
-        } elseif ($dkmsInstalled) {
+        } elseif ('container' === $moduleBuild) {
+            $moduleSource = 'container';
+        } elseif ('absent' !== $dkmsState) {
             $moduleSource = 'dkms';
         } else {
             $moduleSource = 'none';
         }
 
         // Generic build verification: is a loadable bcachefs module actually
-        // present for the running kernel? This catches the case where DKMS is
-        // installed but the build produced nothing (e.g. a real C build break
-        // or missing headers). Note a missing Rust toolchain is NOT a failure:
-        // the DKMS build falls back to a C-only module on its own.
+        // present for the running kernel? Since bcachefs-tools 1.40 the
+        // module is Rust, so besides headers the DKMS build needs rustc
+        // (>= RUSTC_MIN), the matching rust-src and bindgen.
         $rc = 1;
         if ('' !== $kernelRelease) {
             $dummy = [];
@@ -118,14 +130,110 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
         }
         $moduleBuilt = $moduleLoaded || (0 === $rc);
 
+        $buildError = '';
+        if (!$moduleBuilt) {
+            if ('dkms' === $moduleSource)
+                $buildError = $this->getDkmsBuildError($kernelRelease);
+            elseif ('container' === $moduleSource)
+                $buildError = $this->getContainerBuildError($kernelRelease);
+        }
+
+        $containerEngine = '';
+        foreach (['docker', 'podman'] as $engine) {
+            if ('' !== trim(shell_exec("command -v {$engine} 2>/dev/null") ?: '')) {
+                $containerEngine = $engine;
+                break;
+            }
+        }
+
         return [
             "suite"         => $obj->get("suite"),
+            "modulebuild"   => $moduleBuild,
+            "containerEngine" => $containerEngine,
             "kernelVersion" => $kernelRelease,
             "arch"          => $arch,
             "moduleLoaded"  => $moduleLoaded,
             "moduleBuilt"   => $moduleBuilt,
             "moduleSource"  => $moduleSource,
+            "dkmsState"     => $dkmsState,
+            "buildError"    => $buildError,
         ];
+    }
+
+    /**
+     * Explain why the container build left no module for KVER: the error in
+     * its log, else what it would be missing, else "".
+     */
+    private function getContainerBuildError(string $kver): string
+    {
+        $log = "/var/lib/omv-bcachefs/build/{$kver}.log";
+        $lines = is_readable($log) ? (@file($log, FILE_IGNORE_NEW_LINES) ?: []) : [];
+        if (!empty($lines)) {
+            $why = \OMV\System\Filesystem\Bcachefs::parseDkmsBuildError($lines);
+            if ('' === $why) {
+                // No compiler error: the image or source step failed. Its
+                // last line says why; skip our own exit-code footer.
+                foreach (array_reverse($lines) as $line) {
+                    $line = trim($line);
+                    if ('' !== $line && 0 !== strpos($line, '# exit code:')) {
+                        $why = $line;
+                        break;
+                    }
+                }
+            }
+            if ('' !== $why)
+                return sprintf(gettext("%s (build log: %s)"), $why, $log);
+        }
+        if ('' !== $kver && !is_file("/lib/modules/{$kver}/build/Makefile"))
+            return sprintf(gettext("Missing: kernel headers for %s."), $kver);
+        if ('' === trim(shell_exec('command -v docker 2>/dev/null || command -v podman 2>/dev/null') ?: ''))
+            return gettext("No container engine is installed. Apply changes to install Podman, or install Docker.");
+        return gettext("No module has been built yet. Apply changes to build it.");
+    }
+
+    /**
+     * Explain why DKMS produced no bcachefs module for KVER: the error from
+     * the newest make.log, else what the toolchain lacks, else "".
+     */
+    private function getDkmsBuildError(string $kver): string
+    {
+        $logs = array_merge(
+            glob("/var/lib/dkms/bcachefs/*/{$kver}/*/log/make.log") ?: [],
+            glob("/var/lib/dkms/bcachefs/*/build/make.log") ?: []);
+        usort($logs, fn($a, $b) => filemtime($b) <=> filemtime($a));
+        foreach ($logs as $log) {
+            $lines = @file($log, FILE_IGNORE_NEW_LINES);
+            $why = \OMV\System\Filesystem\Bcachefs::parseDkmsBuildError($lines ?: []);
+            if ('' === $why)
+                continue;
+            // DKMS reuses build/ for every kernel; the header names which.
+            $logKver = preg_match('/ for kernel (\S+)/', $lines[0] ?? '', $m) ?
+                $m[1] : $kver;
+            return sprintf(gettext("%s (build log for kernel %s: %s)"),
+                $why, $logKver, $log);
+        }
+
+        $missing = [];
+        if ('' !== $kver && !is_dir("/lib/modules/{$kver}/build"))
+            $missing[] = sprintf(gettext("kernel headers for %s"), $kver);
+        $old = \OMV\System\Filesystem\Bcachefs::rustcTooOld(
+            shell_exec('rustc --version 2>/dev/null') ?: '');
+        if ('' === $old) {
+            $missing[] = sprintf(gettext("rustc %s or newer"),
+                \OMV\System\Filesystem\Bcachefs::RUSTC_MIN);
+        } elseif (NULL !== $old) {
+            $missing[] = sprintf(gettext("rustc %s or newer (installed: %s)"),
+                \OMV\System\Filesystem\Bcachefs::RUSTC_MIN, $old);
+        } else {
+            $sysroot = trim(shell_exec('rustc --print sysroot 2>/dev/null') ?: '');
+            if (!is_dir("{$sysroot}/lib/rustlib/src/rust/library"))
+                $missing[] = gettext("rust-src for the installed rustc");
+        }
+        if ('' === trim(shell_exec('command -v bindgen 2>/dev/null') ?: ''))
+            $missing[] = "bindgen";
+        if (empty($missing))
+            return '';
+        return sprintf(gettext("Missing: %s."), implode(", ", $missing));
     }
 
     public function setSettings($params, $context)
@@ -136,6 +244,7 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
         $db  = \OMV\Config\Database::getInstance();
         $obj = $db->get("conf.service.bcachefs");
         $obj->set("suite", $params['suite']);
+        $obj->set("modulebuild", $params['modulebuild']);
         $db->set($obj);
 
         // Update the suite in the OMV apt source entry so the change
@@ -158,7 +267,7 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
         $moduleMngr->getModule("apt")->setDirty();
         $moduleMngr->getModule("bcachefs")->setDirty();
 
-        return ["suite" => $params['suite']];
+        return ["suite" => $params['suite'], "modulebuild" => $params['modulebuild']];
     }
 
     public function createFilesystem($params, $context)

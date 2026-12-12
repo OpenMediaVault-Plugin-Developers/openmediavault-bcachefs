@@ -3,7 +3,7 @@
 #
 # bcachefs is no longer maintained in the mainline kernel, so this plugin never
 # relies on any in-tree bcachefs.ko. It always provides the externally-built
-# module through one of two providers:
+# module through one of three providers:
 #
 #   prebuilt - a precompiled module downloaded from https://module.bcachefs.org,
 #              built for one exact kernel. No local build and no toolchain
@@ -13,30 +13,64 @@
 #              builds, xz-compressed .ko.xz.
 #   dkms     - the bcachefs-kernel-dkms package, compiled locally. The fallback
 #              for the Proxmox kernel, uncommon kernel flavours, and any kernel
-#              without a prebuilt match. Requires kernel headers; the module
-#              itself still builds as C, so no Rust toolchain is needed for it.
+#              without a prebuilt match. Since bcachefs-tools 1.40 the module
+#              is Rust: it needs kernel headers, rustc >= 1.89, the matching
+#              rust-src and bindgen. Debian 13 ships rustc 1.85, so this
+#              path needs a toolchain from elsewhere.
+#   container - built locally in a Docker or Podman container that carries the
+#              Rust toolchain (usr/share/openmediavault/bcachefs/builder),
+#              from the source in the bcachefs-kernel-dkms package matching
+#              the installed bcachefs-tools. That package is only downloaded,
+#              never installed. Nothing but the module lands on the host.
 #
-# This script handles only the prebuilt provider: it locates and installs a
-# matching module, or exits non-zero so the caller can fall back to DKMS. The
-# vermagic check below is what makes unmatched kernels (Proxmox, arm64, a
-# kernel newer than the mirror) fall through to DKMS automatically instead of
-# installing an unloadable module.
+# This script handles the prebuilt and container providers. "install" tries a
+# prebuilt module first; with BCACHEFS_MODULE_BUILD=container it then builds
+# one in a container, otherwise it exits non-zero so the caller can fall back
+# to DKMS. The vermagic check below is what makes unmatched kernels (Proxmox,
+# arm64, a kernel newer than the mirror) fall through instead of installing an
+# unloadable module. Both providers install to updates/bcachefs.ko; the marker
+# file next to it says which one did (a prebuilt filename, or
+# "container:<bcachefs-tools version>").
 #
 # Usage:
 #   omv-bcachefs-module detect  [KVER]   print the provider that would be used
-#   omv-bcachefs-module install [KVER]   install the prebuilt module, or fail
+#   omv-bcachefs-module install [KVER]   install a module, or fail
+#   omv-bcachefs-module build   [KVER]   build one in a container, even if a
+#                                        prebuilt module exists
 #
 # KVER defaults to the running kernel (uname -r).
 #
-# Environment:
+# Environment (defaults from /etc/default/omv-bcachefs, written by salt):
 #   BCACHEFS_MODULE_CHANNEL   release (default) or snapshot. Mirrors the apt
 #                             "suite" setting: release picks tagged module
 #                             versions, snapshot also considers git builds.
+#   BCACHEFS_MODULE_BUILD     dkms (default) or container: how to build a
+#                             module when no prebuilt one matches.
 
 set -euo pipefail
 
+# Kernel hooks and salt may run with a short PATH; modinfo and depmod live in
+# sbin.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# Settings from salt; the environment wins.
+if [ -r /etc/default/omv-bcachefs ]; then
+    _env_channel=${BCACHEFS_MODULE_CHANNEL:-}
+    _env_build=${BCACHEFS_MODULE_BUILD:-}
+    # shellcheck disable=SC1091
+    . /etc/default/omv-bcachefs
+    BCACHEFS_MODULE_CHANNEL=${_env_channel:-${BCACHEFS_MODULE_CHANNEL:-}}
+    BCACHEFS_MODULE_BUILD=${_env_build:-${BCACHEFS_MODULE_BUILD:-}}
+fi
+
 BASE_URL="${BCACHEFS_MODULE_BASEURL:-https://module.bcachefs.org/debian}"
 CHANNEL="${BCACHEFS_MODULE_CHANNEL:-release}"
+BUILD="${BCACHEFS_MODULE_BUILD:-dkms}"
+
+CONTAINERFILE=/usr/share/openmediavault/bcachefs/builder/Containerfile
+IMAGE_NAME=omv-bcachefs-builder
+STATE_DIR=/var/lib/omv-bcachefs
+BUILD_TIMEOUT=3600
 
 log() { echo "omv-bcachefs-module: $*" >&2; }
 
@@ -202,9 +236,193 @@ maybe_load() {
     fi
 }
 
+# --- container provider -----------------------------------------------------
+
+# The first engine whose daemon answers: docker, then podman.
+container_engine() {
+    local e
+    for e in docker podman; do
+        if command -v "$e" >/dev/null 2>&1 && "$e" info >/dev/null 2>&1; then
+            echo "$e"
+            return 0
+        fi
+    done
+    return 1
+}
+
+tools_version() {
+    dpkg-query -W -f='${Version}' bcachefs-tools 2>/dev/null
+}
+
+# Unpack the module source of bcachefs-kernel-dkms VERSION into the cache and
+# print its directory. The .deb is fetched from the configured apt sources
+# (apt.bcachefs.org) but not installed. Its /usr/src directory isn't always
+# named after the package version, so take whatever bcachefs-* it holds.
+fetch_source() {
+    local ver="$1" cache="$STATE_DIR/src/${1#*:}" tmp deb src
+    if [ -f "$cache/.complete" ]; then
+        echo "$cache"
+        return 0
+    fi
+    tmp=$(mktemp -d)
+    chmod 755 "$tmp"    # apt's _apt sandbox user writes the download here
+    # shellcheck disable=SC2064
+    trap "rm -rf '$tmp'" RETURN
+    if ! (cd "$tmp" && apt-get download -q "bcachefs-kernel-dkms=$ver") >&2; then
+        log "could not download bcachefs-kernel-dkms $ver for its module source"
+        return 1
+    fi
+    deb=$(find "$tmp" -maxdepth 1 -name 'bcachefs-kernel-dkms_*.deb' -print -quit)
+    if [ -z "$deb" ] || ! dpkg-deb -x "$deb" "$tmp/x"; then
+        log "could not unpack the bcachefs-kernel-dkms package"
+        return 1
+    fi
+    src=$(find "$tmp/x/usr/src" -mindepth 1 -maxdepth 1 -type d -name 'bcachefs-*' -print -quit 2>/dev/null)
+    [ -n "$src" ] || { log "no module source in $deb"; return 1; }
+    rm -rf "$cache"
+    mkdir -p "$(dirname "$cache")"
+    mv "$src" "$cache"
+    touch "$cache/.complete"
+    # Keep only this version's source.
+    find "$STATE_DIR/src" -mindepth 1 -maxdepth 1 ! -path "$cache" -exec rm -rf {} + 2>/dev/null || true
+    echo "$cache"
+}
+
+# Build the toolchain image unless it exists. The tag is a hash of the
+# Containerfile, so changing it rebuilds; older tags are removed.
+ensure_image() {
+    local eng="$1" tag old
+    tag="$IMAGE_NAME:$(sha256sum "$CONTAINERFILE" | cut -c1-12)"
+    if ! "$eng" image inspect "$tag" >/dev/null 2>&1; then
+        log "building the $tag toolchain image (first time only; takes a few minutes)"
+        "$eng" build -t "$tag" -f "$CONTAINERFILE" "$(dirname "$CONTAINERFILE")" >&2 || return 1
+    fi
+    # podman lists local images as localhost/NAME:TAG.
+    for old in $("$eng" images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
+            | grep -E "^(localhost/)?$IMAGE_NAME:" | grep -v ":${tag#*:}\$"); do
+        "$eng" rmi "$old" >/dev/null 2>&1 || true
+    done
+    echo "$tag"
+}
+
+# Sign with the DKMS MOK key when there is one, so Secure Boot systems that
+# enrolled it for DKMS accept this module too.
+maybe_sign() {
+    local ko="$1" hdr="$2" hash
+    [ -r /var/lib/dkms/mok.key ] && [ -r /var/lib/dkms/mok.pub ] || return 0
+    if [ ! -x "$hdr/scripts/sign-file" ]; then
+        log "no $hdr/scripts/sign-file; leaving the module unsigned"
+        return 0
+    fi
+    hash=$(sed -n 's/^CONFIG_MODULE_SIG_HASH="\(.*\)"/\1/p' "$hdr/.config" 2>/dev/null)
+    "$hdr/scripts/sign-file" "${hash:-sha512}" /var/lib/dkms/mok.key \
+        /var/lib/dkms/mok.pub "$ko"
+}
+
+build_container() {
+    local kver="$1" force="${2:-}" dest marker ver hdr eng tag src work ko \
+        vermagic logf rc
+    dest="/lib/modules/$kver/updates"
+    marker="$dest/.bcachefs-prebuilt-version"
+    logf="$STATE_DIR/build/$kver.log"
+
+    ver=$(tools_version) || true
+    [ -n "$ver" ] || { log "bcachefs-tools is not installed"; return 1; }
+    if [ -z "$force" ] && [ -f "$marker" ] && [ -f "$dest/bcachefs.ko" ] &&
+            [ "$(cat "$marker")" = "container:$ver" ]; then
+        log "container-built module for bcachefs-tools $ver already installed for $kver"
+        maybe_load "$kver"
+        return 0
+    fi
+
+    hdr=$(readlink -f "/lib/modules/$kver/build" 2>/dev/null) || true
+    if [ -z "$hdr" ] || [ ! -f "$hdr/Makefile" ]; then
+        log "no kernel headers for $kver (/lib/modules/$kver/build); install them first"
+        return 1
+    fi
+    eng=$(container_engine) || {
+        log "no working container engine: install Docker or Podman and make sure it is running"
+        return 1
+    }
+
+    mkdir -p "$STATE_DIR/build"
+    {
+        echo "omv-bcachefs container build for kernel $kver"
+        echo "bcachefs-tools $ver, engine $eng, $(date -u '+%F %T UTC')"
+        echo
+    } > "$logf"
+
+    tag=$(ensure_image "$eng" 2>>"$logf") || {
+        log "could not build the toolchain image; see $logf"
+        return 1
+    }
+    src=$(fetch_source "$ver" 2>>"$logf") || {
+        log "could not get the module source; see $logf"
+        return 1
+    }
+
+    # Under STATE_DIR, on the root filesystem: the tree grows to ~500M. Not
+    # /var/tmp, which openmediavault-writecache puts on zram it shares with
+    # /var/log and others; filling it starves them all.
+    work=$(mktemp -d "$STATE_DIR/work.XXXXXX")
+    # shellcheck disable=SC2064
+    trap "rm -rf '$work'" RETURN
+    cp -a "$src/." "$work/"
+
+    # Mount the headers at their own paths, read-only. Debian's flavour
+    # directories link into a -common one beside them and into
+    # /usr/lib/linux-kbuild-*, so mount those too. Not all of /usr/src: the
+    # image keeps its rust-src there. The build itself is offline.
+    local mounts=(-v "$work:/build" -v "$hdr:$hdr:ro") d
+    for d in /usr/src/linux-headers-* /usr/src/proxmox-headers-* /usr/lib/linux-kbuild-*; do
+        [ -d "$d" ] && [ "$d" != "$hdr" ] && mounts+=(-v "$d:$d:ro")
+    done
+    log "building bcachefs module for $kver in a $eng container (log: $logf)"
+    rc=0
+    timeout "$BUILD_TIMEOUT" "$eng" run --rm --network none "${mounts[@]}" "$tag" \
+        make -j"$(nproc)" KERNELRELEASE="$kver" -C "$hdr" M=/build modules \
+        >>"$logf" 2>&1 || rc=$?
+    echo "# exit code: $rc" >> "$logf"
+    if [ "$rc" -ne 0 ]; then
+        log "module build failed (exit $rc); see $logf"
+        return 1
+    fi
+
+    ko=$(find "$work" -name bcachefs.ko -print -quit)
+    [ -n "$ko" ] || { log "build produced no bcachefs.ko; see $logf"; return 1; }
+    vermagic=$(modinfo -F vermagic "$ko" 2>/dev/null | awk '{print $1}') || true
+    if [ "$vermagic" != "$kver" ]; then
+        log "built module is for '${vermagic:-unknown}', not $kver; not installing it"
+        return 1
+    fi
+    maybe_sign "$ko" "$hdr" >>"$logf" 2>&1 || log "signing failed; installing unsigned"
+
+    install -d "$dest"
+    install -m 0644 "$ko" "$dest/bcachefs.ko"
+    printf 'container:%s\n' "$ver" > "$marker"
+    depmod -a "$kver"
+    log "installed container-built module (bcachefs-tools $ver) for kernel $kver"
+    maybe_load "$kver"
+}
+
+# --- entry points ------------------------------------------------------------
+
+install_module() {
+    local kver="$1"
+    install_prebuilt "$kver" && return 0
+    [ "$BUILD" = container ] || return 1
+    if dkms_installed; then
+        log "bcachefs-kernel-dkms is installed; remove it to build in a container"
+        return 1
+    fi
+    build_container "$kver"
+}
+
 detect() {
     if find_prebuilt "$1" >/dev/null 2>&1; then
         echo prebuilt
+    elif [ "$BUILD" = container ]; then
+        echo container
     else
         echo dkms
     fi
@@ -213,9 +431,16 @@ detect() {
 main() {
     local cmd="${1:-install}" kver="${2:-$(uname -r)}"
     case "$cmd" in
-        detect)  detect  "$kver" ;;
-        install) install_prebuilt "$kver" ;;
-        *) echo "usage: $0 {detect|install} [kernel-version]" >&2; exit 2 ;;
+        detect)  detect "$kver"; return ;;
+        install|build) ;;
+        *) echo "usage: $0 {detect|install|build} [kernel-version]" >&2; exit 2 ;;
+    esac
+    # One provisioning run at a time (salt, the kernel hook, a manual run).
+    exec 9>/run/lock/omv-bcachefs-module.lock
+    flock 9
+    case "$cmd" in
+        install) install_module "$kver" ;;
+        build)   build_container "$kver" force ;;
     esac
 }
 
