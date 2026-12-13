@@ -149,6 +149,10 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
         return [
             "suite"         => $obj->get("suite"),
             "modulebuild"   => $moduleBuild,
+            // The running kernel's package was removed (e.g. by autoremove):
+            // no module can be built or loaded for it until a reboot.
+            "kernelRemoved" => ('' !== $kernelRelease) &&
+                !is_dir("/lib/modules/{$kernelRelease}/kernel"),
             "containerEngine" => $containerEngine,
             "kernelVersion" => $kernelRelease,
             "arch"          => $arch,
@@ -207,8 +211,11 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
             if ('' === $why)
                 continue;
             // DKMS reuses build/ for every kernel; the header names which.
+            // A failure for another kernel need not apply to this one.
             $logKver = preg_match('/ for kernel (\S+)/', $lines[0] ?? '', $m) ?
                 $m[1] : $kver;
+            if ('' !== $kver && $logKver !== $kver)
+                continue;
             return sprintf(gettext("%s (build log for kernel %s: %s)"),
                 $why, $logKver, $log);
         }
@@ -244,7 +251,9 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
         $db  = \OMV\Config\Database::getInstance();
         $obj = $db->get("conf.service.bcachefs");
         $obj->set("suite", $params['suite']);
-        $obj->set("modulebuild", $params['modulebuild']);
+        // Optional, so callers that only change the suite keep working.
+        if (isset($params['modulebuild']))
+            $obj->set("modulebuild", $params['modulebuild']);
         $db->set($obj);
 
         // Update the suite in the OMV apt source entry so the change
@@ -267,7 +276,7 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
         $moduleMngr->getModule("apt")->setDirty();
         $moduleMngr->getModule("bcachefs")->setDirty();
 
-        return ["suite" => $params['suite'], "modulebuild" => $params['modulebuild']];
+        return ["suite" => $obj->get("suite"), "modulebuild" => $obj->get("modulebuild")];
     }
 
     public function createFilesystem($params, $context)
@@ -420,7 +429,7 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
             }
 
             try {
-                $cmd = new \OMV\System\Process("bcachefs", $cmdArgs);
+                $cmd = new \OMV\System\Process(\OMV\System\Filesystem\Bcachefs::NO_PROMPT . "bcachefs", $cmdArgs);
                 $cmd->setRedirect2to1();
                 if (0 !== ($exitStatus = $this->exec($cmd, $output,
                         $bgOutputFilename))) {
@@ -718,7 +727,7 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
         $this->validateMethodContext($context, ["role" => OMV_ROLE_ADMINISTRATOR]);
         $this->validateMethodParams($params, "rpc.bcachefs.createsubvolume");
         $path = rtrim($params['parent'], '/') . '/' . $params['name'];
-        $cmd  = new \OMV\System\Process("bcachefs",
+        $cmd  = new \OMV\System\Process(\OMV\System\Filesystem\Bcachefs::NO_PROMPT . "bcachefs",
             ["subvolume", "create", escapeshellarg($path)]);
         $cmd->setRedirect2to1();
         $cmd->execute();
@@ -749,7 +758,7 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
                 "'%s' is the root of the filesystem and cannot be deleted.",
                 $params['path']);
         }
-        $cmd = new \OMV\System\Process("bcachefs",
+        $cmd = new \OMV\System\Process(\OMV\System\Filesystem\Bcachefs::NO_PROMPT . "bcachefs",
             ["subvolume", "delete", escapeshellarg($path)]);
         $cmd->setRedirect2to1();
         $cmd->execute();
@@ -831,14 +840,14 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
         $mnt = $fs['mountpoint'];
 
         $out = [];
-        exec('/usr/sbin/bcachefs fs usage -h ' . escapeshellarg($mnt) .
+        exec(\OMV\System\Filesystem\Bcachefs::NO_PROMPT . '/usr/sbin/bcachefs fs usage -h ' . escapeshellarg($mnt) .
             ' 2>&1', $out);
         $report = implode("\n", $out);
 
         // Reconcile replaces the older rebalance reporting; only present on
         // newer tools, so ignore failures.
         $rec = [];
-        exec('/usr/sbin/bcachefs reconcile status ' . escapeshellarg($mnt) .
+        exec(\OMV\System\Filesystem\Bcachefs::NO_PROMPT . '/usr/sbin/bcachefs reconcile status ' . escapeshellarg($mnt) .
             ' 2>/dev/null', $rec, $rc);
         if ($rc === 0 && !empty($rec)) {
             $report .= "\n\n=== Reconcile status ===\n" . implode("\n", $rec);
@@ -847,7 +856,7 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
         // What losing each failure domain (or each device, when none are
         // configured) would cost. Newer tools only.
         $fd = [];
-        exec('/usr/sbin/bcachefs fs failure-domains -h ' . escapeshellarg($mnt) .
+        exec(\OMV\System\Filesystem\Bcachefs::NO_PROMPT . '/usr/sbin/bcachefs fs failure-domains -h ' . escapeshellarg($mnt) .
             ' 2>/dev/null', $fd, $rc);
         $failureDomains = ($rc === 0) ? implode("\n", $fd) :
             gettext("Failure domain reporting requires a newer bcachefs-tools.");
@@ -942,7 +951,7 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
         $path = $this->resolveDamagePath($mnt, $params['path']);
         return $this->execBgProc(function($bgStatusFilename, $bgOutputFilename)
           use ($path) {
-            $cmd = new \OMV\System\Process("bcachefs",
+            $cmd = new \OMV\System\Process(\OMV\System\Filesystem\Bcachefs::NO_PROMPT . "bcachefs",
                 ["damage", escapeshellarg($path)]);
             $cmd->setRedirect2to1();
             if (0 !== ($exitStatus = $this->exec($cmd, $output,
@@ -1086,8 +1095,9 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
             $superText = "";
             foreach ($devices as $d) {
                 $lines = [];
-                exec('/usr/sbin/bcachefs show-super ' . escapeshellarg($d) .
-                    ' </dev/null 2>/dev/null', $lines);
+                exec(\OMV\System\Filesystem\Bcachefs::NO_PROMPT .
+                    '/usr/sbin/bcachefs show-super ' . escapeshellarg($d) .
+                    ' 2>/dev/null', $lines);
                 if (preg_grep('/^External UUID:/', $lines)) {
                     $superText = implode("\n", $lines);
                     break;
@@ -1187,7 +1197,7 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
             $cmdArgs[] = escapeshellarg($fs['mountpoint']);
             $cmdArgs[] = escapeshellarg($dev);
 
-            $cmd = new \OMV\System\Process("bcachefs", $cmdArgs);
+            $cmd = new \OMV\System\Process(\OMV\System\Filesystem\Bcachefs::NO_PROMPT . "bcachefs", $cmdArgs);
             $cmd->setRedirect2to1();
             if (0 !== ($exitStatus = $this->exec($cmd, $output,
                     $bgOutputFilename))) {
@@ -1231,7 +1241,7 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
         }
         return $this->execBgProc(function($bgStatusFilename, $bgOutputFilename)
           use ($target) {
-            $cmd = new \OMV\System\Process("bcachefs",
+            $cmd = new \OMV\System\Process(\OMV\System\Filesystem\Bcachefs::NO_PROMPT . "bcachefs",
                 array_merge(["device", "remove"], $target));
             $cmd->setRedirect2to1();
             if (0 !== ($exitStatus = $this->exec($cmd, $output,
@@ -1252,7 +1262,7 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
         $dev = $params['devicefile'];
         return $this->execBgProc(function($bgStatusFilename, $bgOutputFilename)
           use ($dev) {
-            $cmd = new \OMV\System\Process("bcachefs",
+            $cmd = new \OMV\System\Process(\OMV\System\Filesystem\Bcachefs::NO_PROMPT . "bcachefs",
                 ["device", "evacuate", escapeshellarg($dev)]);
             $cmd->setRedirect2to1();
             if (0 !== ($exitStatus = $this->exec($cmd, $output,
@@ -1287,7 +1297,7 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
         }
         $cmdArgs[] = $state;
         $cmdArgs[] = escapeshellarg($dev);
-        $cmd = new \OMV\System\Process("bcachefs", $cmdArgs);
+        $cmd = new \OMV\System\Process(\OMV\System\Filesystem\Bcachefs::NO_PROMPT . "bcachefs", $cmdArgs);
         $cmd->setRedirect2to1();
         $cmd->execute();
     }
@@ -1318,7 +1328,7 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
             return;
         }
         // No writable sysfs attribute: set it through the superblock.
-        $cmd = new \OMV\System\Process("bcachefs", [
+        $cmd = new \OMV\System\Process(\OMV\System\Filesystem\Bcachefs::NO_PROMPT . "bcachefs", [
             "set-fs-option",
             "--failure_domain=" . escapeshellarg($domain),
             "--dev-idx=" . $slot,
@@ -1335,7 +1345,7 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
     {
         $this->validateMethodContext($context, ["role" => OMV_ROLE_ADMINISTRATOR]);
         $this->validateMethodParams($params, "rpc.bcachefs.devicefile");
-        $cmd = new \OMV\System\Process("bcachefs",
+        $cmd = new \OMV\System\Process(\OMV\System\Filesystem\Bcachefs::NO_PROMPT . "bcachefs",
             ["device", "online", escapeshellarg($params['devicefile'])]);
         $cmd->setRedirect2to1();
         $cmd->execute();
@@ -1355,7 +1365,7 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
             $cmdArgs[] = "--force";
         }
         $cmdArgs[] = escapeshellarg($params['devicefile']);
-        $cmd = new \OMV\System\Process("bcachefs", $cmdArgs);
+        $cmd = new \OMV\System\Process(\OMV\System\Filesystem\Bcachefs::NO_PROMPT . "bcachefs", $cmdArgs);
         $cmd->setRedirect2to1();
         $cmd->execute();
     }
@@ -1669,8 +1679,9 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
                 // which causes OMV\System\Process::execute() to throw and discard
                 // the output before we can parse it.
                 $superLines = [];
-                exec('/usr/sbin/bcachefs show-super ' .
-                    escapeshellarg($device) . ' </dev/null 2>&1', $superLines);
+                exec(\OMV\System\Filesystem\Bcachefs::NO_PROMPT .
+                    '/usr/sbin/bcachefs show-super ' .
+                    escapeshellarg($device) . ' 2>&1', $superLines);
                 $superText = implode("\n", $superLines);
                 if (!preg_match('/^External UUID:/m', $superText))
                     continue;
@@ -1752,13 +1763,15 @@ class Bcachefs extends \OMV\Rpc\ServiceAbstract
      */
     private function runBcachefs(array $args, &$stdout, &$stderr): int
     {
+        // stdin is an empty pipe, not engined's /dev/null: see NO_PROMPT.
         $proc = proc_open(array_merge(["/usr/sbin/bcachefs"], $args),
-            [1 => ["pipe", "w"], 2 => ["pipe", "w"]], $pipes);
+            [0 => ["pipe", "r"], 1 => ["pipe", "w"], 2 => ["pipe", "w"]], $pipes);
         if (!is_resource($proc)) {
             $stdout = "";
             $stderr = "failed to run bcachefs";
             return -1;
         }
+        fclose($pipes[0]);
         $stdout = stream_get_contents($pipes[1]);
         $stderr = stream_get_contents($pipes[2]);
         fclose($pipes[1]);

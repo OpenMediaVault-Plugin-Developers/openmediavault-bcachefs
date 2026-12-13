@@ -268,7 +268,12 @@ fetch_source() {
     chmod 755 "$tmp"    # apt's _apt sandbox user writes the download here
     # shellcheck disable=SC2064
     trap "rm -rf '$tmp'" RETURN
-    if ! (cd "$tmp" && apt-get download -q "bcachefs-kernel-dkms=$ver") >&2; then
+    # The installed bcachefs-tools can be newer than the local package index
+    # (lists reset, or refreshed by another tool): refresh once and retry.
+    if ! (cd "$tmp" && apt-get download -q "bcachefs-kernel-dkms=$ver") >&2 &&
+       ! { log "bcachefs-kernel-dkms $ver not in the package index; running apt-get update"
+           apt-get update -q >&2 &&
+           (cd "$tmp" && apt-get download -q "bcachefs-kernel-dkms=$ver") >&2; }; then
         log "could not download bcachefs-kernel-dkms $ver for its module source"
         return 1
     fi

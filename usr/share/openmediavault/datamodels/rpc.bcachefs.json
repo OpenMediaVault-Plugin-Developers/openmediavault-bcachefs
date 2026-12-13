@@ -42,8 +42,7 @@
         },
         "modulebuild": {
           "type": "string",
-          "enum": ["dkms", "container"],
-          "required": true
+          "enum": ["dkms", "container"]
         }
       }
     }

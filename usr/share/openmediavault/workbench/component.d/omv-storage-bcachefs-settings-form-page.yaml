@@ -14,6 +14,15 @@ data:
       - type: divider
         title: _("Kernel module")
       - type: hint
+        hintType: error
+        text: _("The running kernel ({{ kernelVersion }}) has been uninstalled, so no bcachefs module can be built or loaded for it. Reboot into an installed kernel, then apply changes.")
+        modifiers:
+          - type: hidden
+            constraint:
+              operator: falsy
+              arg0:
+                prop: kernelRemoved
+      - type: hint
         hintType: info
         text: _("A prebuilt bcachefs module from module.bcachefs.org is installed for your running kernel ({{ kernelVersion }}, {{ arch }}). No local build is required.")
         modifiers:
@@ -152,7 +161,8 @@ data:
         store:
           data:
             - ["bcachefs-tools-release", _("bcachefs-tools-release — stable builds (best for production use)")]
-            - ["bcachefs-tools-snapshot", _("bcachefs-tools-snapshot — latest builds, updated often (best for testing and development)")]
+            - - "bcachefs-tools-snapshot"
+              - _("bcachefs-tools-snapshot — latest builds, updated often (best for testing and development)")
         validators:
           required: true
     buttons:

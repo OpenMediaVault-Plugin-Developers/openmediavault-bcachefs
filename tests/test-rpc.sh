@@ -22,6 +22,19 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
+# Under sudo the session keyring is still the login user's, which links that
+# user's keyring, not root's: a key bcachefs unlock adds to root's user
+# keyring is then invisible to mount, which waits for a passphrase. The
+# kernel won't let us replace a keyring another user owns, so re-run in a new
+# session keyring of our own, linked to root's user keyring as at boot.
+if command -v keyctl >/dev/null &&
+   [ "$(keyctl rdescribe @s 2>/dev/null | cut -d';' -f2)" != 0 ] &&
+   [ -z "${TEST_RPC_KEYRING:-}" ]; then
+    export TEST_RPC_KEYRING=1
+    exec keyctl session - bash "$0" "$@"
+fi
+command -v keyctl >/dev/null && keyctl link @u @s 2>/dev/null || true
+
 # Canonicalise every device argument. OMV's storage layer only recognises
 # device-mapper nodes as /dev/mapper/* or /dev/dm-N — the /dev/<vg>/<lv>
 # symlink form that LVM also creates is not matched by any storage backend,
@@ -219,6 +232,28 @@ if ! omv-rpc -u admin "Config" "isDirty" '{}' &>/dev/null; then
     exit 1
 fi
 
+# Without a loadable module every mount fails, and only after the devices
+# have been formatted. Stop here instead, and say why.
+if [ -d /sys/module/bcachefs ] || modprobe bcachefs 2>/dev/null; then
+    _pass "bcachefs module loaded ($(cat /sys/module/bcachefs/version 2>/dev/null || echo '?'))"
+else
+    _fail "bcachefs module loaded" "no module for kernel $(uname -r)"
+    omv-rpc -u admin "Bcachefs" "getSettings" '{}' 2>/dev/null | python3 -c "
+import sys, json
+s = json.load(sys.stdin)
+print('  provider:', s.get('moduleSource'), '| build:', s.get('modulebuild'))
+if s.get('buildError'):
+    print('  reason:  ', s['buildError'])
+if s.get('moduleSource') == 'dkms' and 'rustc' in (s.get('buildError') or ''):
+    print('  hint:     Debian\'s rustc is too old for DKMS; set Module build to'
+          ' \"container\" in Storage > bcachefs > Settings and apply')" 2>/dev/null || true
+    if [ ! -d "/lib/modules/$(uname -r)/kernel" ]; then
+        echo "  the running kernel's modules are gone (kernel package removed?); reboot into an installed kernel" >&2
+    fi
+    echo -e "\n${RED}No bcachefs module — aborting before any device is touched.${NC}" >&2
+    exit 1
+fi
+
 # ---------------------------------------------------------------------------
 # State shared across sections
 # ---------------------------------------------------------------------------
@@ -270,6 +305,9 @@ for j in json.load(sys.stdin).get('data',[]):
     if [ -n "$FS_UUID" ]; then
         info "Removing auto-unlock key file (if any)"
         rm -f "/etc/bcachefs/keys/${FS_UUID}.key" 2>/dev/null || true
+        # And the key unlock left in root's user keyring.
+        key=$(keyctl search @u user "bcachefs:${FS_UUID}" 2>/dev/null) &&
+            keyctl unlink "$key" @u >/dev/null 2>&1 || true
     fi
     info "Wiping devices"
     for dev in "${DEVICES[@]}"; do
@@ -316,6 +354,10 @@ ORIG_SUITE=$(rpc "Bcachefs" "getSettings" "{}" 2>/dev/null \
     | python3 -c "import sys,json; print(json.load(sys.stdin).get('suite',''))" 2>/dev/null \
     || echo "bcachefs-tools-release")
 info "Current suite: $ORIG_SUITE"
+ORIG_BUILD=$(rpc "Bcachefs" "getSettings" "{}" 2>/dev/null \
+    | python3 -c "import sys,json; print(json.load(sys.stdin).get('modulebuild',''))" 2>/dev/null \
+    || echo "dkms")
+info "Current local build: $ORIG_BUILD"
 
 assert_rpc "setSettings — snapshot suite" "Bcachefs" "setSettings" \
     '{"suite":"bcachefs-tools-snapshot"}'
@@ -323,8 +365,31 @@ assert_rpc "setSettings — release suite"  "Bcachefs" "setSettings" \
     '{"suite":"bcachefs-tools-release"}'
 assert_rpc_fails "setSettings — invalid suite" "Bcachefs" "setSettings" \
     '{"suite":"bcachefs-tools-invalid"}'
+assert_rpc "setSettings — container build" "Bcachefs" "setSettings" \
+    '{"suite":"bcachefs-tools-release","modulebuild":"container"}'
+GOT_BUILD=$(rpc "Bcachefs" "getSettings" "{}" 2>/dev/null \
+    | python3 -c "import sys,json; print(json.load(sys.stdin).get('modulebuild',''))" 2>/dev/null)
+if [ "$GOT_BUILD" = "container" ]; then
+    _pass "getSettings — modulebuild round-trip"
+else
+    _fail "getSettings — modulebuild round-trip" "got '$GOT_BUILD'"
+fi
+assert_rpc "setSettings — suite only keeps modulebuild" "Bcachefs" "setSettings" \
+    '{"suite":"bcachefs-tools-release"}'
+GOT_BUILD=$(rpc "Bcachefs" "getSettings" "{}" 2>/dev/null \
+    | python3 -c "import sys,json; print(json.load(sys.stdin).get('modulebuild',''))" 2>/dev/null)
+if [ "$GOT_BUILD" = "container" ]; then
+    _pass "setSettings — modulebuild unchanged when omitted"
+else
+    _fail "setSettings — modulebuild unchanged when omitted" "got '$GOT_BUILD'"
+fi
+assert_rpc_fails "setSettings — invalid modulebuild" "Bcachefs" "setSettings" \
+    '{"suite":"bcachefs-tools-release","modulebuild":"chroot"}'
 
-rpc "Bcachefs" "setSettings" "{\"suite\":\"$ORIG_SUITE\"}" &>/dev/null || true
+# Restore both: the cleanup deploys pending changes, which would otherwise
+# switch the module provider.
+rpc "Bcachefs" "setSettings" \
+    "{\"suite\":\"$ORIG_SUITE\",\"modulebuild\":\"${ORIG_BUILD:-dkms}\"}" &>/dev/null || true
 
 # ===========================================================================
 section "Filesystem — create (background task)"
@@ -1671,7 +1736,7 @@ if [ -n "$FS_UUID" ]; then
 else
     _fail "createFilesystem (encrypted) — could not read UUID with blkid"
 fi
-if /usr/sbin/bcachefs unlock -c "${DEVICES[0]}" </dev/null 2>&1 | grep -q "is encrypted"; then
+if : | /usr/sbin/bcachefs unlock -c "${DEVICES[0]}" 2>&1 | grep -q "is encrypted"; then
     _pass "createFilesystem — filesystem is encrypted"
 else
     _fail "createFilesystem — filesystem is not encrypted"
@@ -1686,18 +1751,21 @@ fi
 
 # Unlock the way the boot service does, then mount without a passphrase.
 UNLOCK_OUT=$(/usr/sbin/omv-bcachefs-autounlock 2>&1)
-if echo "$UNLOCK_OUT" | grep -q "unlocked $FS_UUID\|already unlocked"; then
+if echo "$UNLOCK_OUT" | grep -q "^bcachefs-autounlock: unlocked $FS_UUID"; then
     _pass "omv-bcachefs-autounlock — processed $FS_UUID"
 else
     _fail "omv-bcachefs-autounlock — no result for $FS_UUID" "$UNLOCK_OUT"
 fi
 MNT="/srv/dev-disk-by-uuid-${FS_UUID}"
 mkdir -p "$MNT"
-if mount -t bcachefs "${DEVICES[0]}" "$MNT" </dev/null 2>/dev/null; then
+# The key must come from the keyring: an empty pipe on stdin makes a missing
+# one fail at once (on /dev/null mount.bcachefs asks systemd-ask-password,
+# with no timeout). The timeout is a backstop.
+if MOUNT_ERR=$(: | timeout -k 5 60 mount -t bcachefs "${DEVICES[0]}" "$MNT" 2>&1); then
     _pass "mount encrypted filesystem using the auto-unlock key"
 
     # Regression: encrypted used to read false for every filesystem.
-    info "unlock -c: $(/usr/sbin/bcachefs unlock -c "${DEVICES[0]}" </dev/null 2>&1 | head -1)"
+    info "unlock -c: $(: | /usr/sbin/bcachefs unlock -c "${DEVICES[0]}" 2>&1 | head -1)"
     assert_rpc "getFilesystem — encrypted=true" "Bcachefs" "getFilesystem" \
         "{\"uuid\":\"$FS_UUID\"}" '"encrypted":true' >/dev/null
     assert_rpc "getFilesystemList — encrypted=true, autounlock=true" "Bcachefs" \
@@ -1718,7 +1786,7 @@ for r in json.load(sys.stdin):
                 "state=[$(cat "$d/state" 2>&1)]" >&2
         done
         grep " /srv/dev-disk-by-uuid-$FS_UUID " /proc/mounts | sed 's/^/    mounts: /' >&2
-        /usr/sbin/bcachefs show-super "${DEVICES[0]}" </dev/null 2>&1 \
+        : | /usr/sbin/bcachefs show-super "${DEVICES[0]}" 2>&1 \
             | grep -nE '^(External|Device [0-9])|State:' | sed 's/^/    show-super: /' >&2
     fi
 
@@ -1727,7 +1795,17 @@ for r in json.load(sys.stdin):
     assert_rpc "FileSystemMgmt getDetails — encrypted filesystem" "FileSystemMgmt" \
         "getDetails" "{\"devicefile\":\"${DEVICES[0]}\"}" "$FS_UUID" >/dev/null
 else
-    _fail "mount encrypted filesystem using the auto-unlock key"
+    _fail "mount encrypted filesystem using the auto-unlock key" \
+        "${MOUNT_ERR:-no output (exit status 124 means it timed out waiting for a passphrase)}"
+    info "diagnostics for the failure above:"
+    info "autounlock: $UNLOCK_OUT"
+    info "session keyring:"
+    keyctl show @s 2>&1 | sed 's/^/      /' >&2
+    info "root's user keyring:"
+    keyctl show @u 2>&1 | sed 's/^/      /' >&2
+    info "unlock -c: $(: | /usr/sbin/bcachefs unlock -c "${DEVICES[0]}" 2>&1 | tr '\n' ' ')"
+    info "kernel log:"
+    dmesg 2>/dev/null | grep -i bcachefs | tail -8 | sed 's/^/      /' >&2
 fi
 
 # ===========================================================================

@@ -25,9 +25,9 @@ for keyfile in "$KEYS_DIR"/*.key; do
     # Unlocking needs only one member's superblock, so there is no need to
     # wait for the other members here; mount handles slow devices itself
     # (see the missing_dev_timeout option).
-    if /usr/sbin/bcachefs unlock -f "$keyfile" "$device" </dev/null 2>/dev/null; then
+    if err=$(: | /usr/sbin/bcachefs unlock -f "$keyfile" "$device" 2>&1); then
         echo "bcachefs-autounlock: unlocked $uuid"
     else
-        echo "bcachefs-autounlock: failed to unlock $uuid (wrong passphrase or already unlocked)" >&2
+        echo "bcachefs-autounlock: failed to unlock $uuid: ${err:-unknown error}" >&2
     fi
 done

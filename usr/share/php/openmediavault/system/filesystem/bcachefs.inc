@@ -51,7 +51,7 @@ class Bcachefs extends Filesystem {
 		$cmdArgs[] = "fs";
 		$cmdArgs[] = "usage";
 		$cmdArgs[] = escapeshellarg(sprintf("/dev/disk/by-uuid/%s", $this->uuid));
-		$cmd = new \OMV\System\Process("bcachefs", $cmdArgs);
+		$cmd = new \OMV\System\Process(self::NO_PROMPT . "bcachefs", $cmdArgs);
 		$cmd->setRedirect2to1();
 		try {
 			$cmd->execute($output);
@@ -320,6 +320,16 @@ class Bcachefs extends Filesystem {
 	public const RUSTC_MIN = "1.89.0";
 
 	/**
+	 * Shell prefix for every bcachefs command the plugin runs: none may wait
+	 * for a passphrase, as engined, apt and salt run unattended. Since 1.40
+	 * stdin on /dev/null means "started by init" and the question goes to
+	 * systemd-ask-password with no timeout (fsck on an unmounted encrypted
+	 * filesystem, show-super without the key); an empty pipe reads as a
+	 * script with no answer, and it gives up.
+	 */
+	public const NO_PROMPT = ": | ";
+
+	/**
 	 * Classify a `dpkg-query -W -f='${Status}'` value for the DKMS package.
 	 *
 	 * @param string $status e.g. "install ok installed".
@@ -514,7 +524,7 @@ class Bcachefs extends Filesystem {
 		if ($snapshots)
 			$cmdArgs[] = "--snapshots";
 		$cmdArgs[] = escapeshellarg($mnt);
-		$cmd = new \OMV\System\Process("bcachefs", $cmdArgs);
+		$cmd = new \OMV\System\Process(self::NO_PROMPT . "bcachefs", $cmdArgs);
 		$cmd->setQuiet(TRUE);
 		try {
 			$cmd->execute($output);
@@ -598,7 +608,7 @@ class Bcachefs extends Filesystem {
 		if ($verbose)
 			$cmdArgs[] = "-v";
 		$cmdArgs[] = escapeshellarg(sprintf("/dev/disk/by-uuid/%s", $this->uuid));
-		$cmd = new \OMV\System\Process("bcachefs", $cmdArgs);
+		$cmd = new \OMV\System\Process(self::NO_PROMPT . "bcachefs", $cmdArgs);
 		$cmd->setRedirect2to1();
 		$cmd->execute();
 	}
@@ -612,7 +622,7 @@ class Bcachefs extends Filesystem {
 		$cmdArgs = [];
 		$cmdArgs[] = "scrub";
 		$cmdArgs[] = escapeshellarg($this->getMountPoint());
-		$cmd = new \OMV\System\Process("bcachefs", $cmdArgs);
+		$cmd = new \OMV\System\Process(self::NO_PROMPT . "bcachefs", $cmdArgs);
 		$cmd->setRedirect2to1();
 		$cmd->execute();
 	}
@@ -624,7 +634,7 @@ class Bcachefs extends Filesystem {
 		$cmdArgs[] = "add";
 		$cmdArgs[] = escapeshellarg($this->getMountPoint());
 		$cmdArgs[] = escapeshellarg($deviceFile);
-		$cmd = new \OMV\System\Process("bcachefs", $cmdArgs);
+		$cmd = new \OMV\System\Process(self::NO_PROMPT . "bcachefs", $cmdArgs);
 		$cmd->setRedirect2to1();
 		$cmd->execute();
 	}
@@ -663,7 +673,7 @@ class Bcachefs extends Filesystem {
 			$cmdArgs[] = "device";
 			$cmdArgs[] = "resize";
 			$cmdArgs[] = escapeshellarg("/dev/" . $kname);
-			$cmd = new \OMV\System\Process("bcachefs", $cmdArgs);
+			$cmd = new \OMV\System\Process(self::NO_PROMPT . "bcachefs", $cmdArgs);
 			$cmd->setRedirect2to1();
 			$cmd->execute();
 		}
@@ -676,7 +686,7 @@ class Bcachefs extends Filesystem {
 		if ($force)
 			$cmdArgs[] = "--force";
 		$cmdArgs[] = escapeshellarg($deviceFile);
-		$cmd = new \OMV\System\Process("bcachefs", $cmdArgs);
+		$cmd = new \OMV\System\Process(self::NO_PROMPT . "bcachefs", $cmdArgs);
 		$cmd->setRedirect2to1();
 		$cmd->execute();
 	}
@@ -686,7 +696,7 @@ class Bcachefs extends Filesystem {
 		$cmdArgs[] = "device";
 		$cmdArgs[] = "evacuate";
 		$cmdArgs[] = escapeshellarg($deviceFile);
-		$cmd = new \OMV\System\Process("bcachefs", $cmdArgs);
+		$cmd = new \OMV\System\Process(self::NO_PROMPT . "bcachefs", $cmdArgs);
 		$cmd->setRedirect2to1();
 		$cmd->execute();
 	}
@@ -698,7 +708,7 @@ class Bcachefs extends Filesystem {
 	 */
 	public function getDetails() {
 		$output = [];
-		exec(sprintf("/usr/sbin/bcachefs show-super %s </dev/null 2>&1",
+		exec(sprintf("%s/usr/sbin/bcachefs show-super %s 2>&1", self::NO_PROMPT,
 			escapeshellarg($this->getPreferredDeviceFile())), $output, $rc);
 		if (preg_grep('/^External UUID:/', $output))
 			return implode("\n", $output);
@@ -764,7 +774,7 @@ class Bcachefs extends Filesystem {
 		$cmdArgs[] = "subvolume";
 		$cmdArgs[] = "create";
 		$cmdArgs[] = escapeshellarg($path);
-		$cmd = new \OMV\System\Process("bcachefs", $cmdArgs);
+		$cmd = new \OMV\System\Process(self::NO_PROMPT . "bcachefs", $cmdArgs);
 		$cmd->setRedirect2to1();
 		$cmd->execute();
 	}
@@ -777,7 +787,7 @@ class Bcachefs extends Filesystem {
 			$cmdArgs[] = "-r";
 		$cmdArgs[] = escapeshellarg($src);
 		$cmdArgs[] = escapeshellarg($dest);
-		$cmd = new \OMV\System\Process("bcachefs", $cmdArgs);
+		$cmd = new \OMV\System\Process(self::NO_PROMPT . "bcachefs", $cmdArgs);
 		$cmd->setRedirect2to1();
 		$cmd->execute();
 	}
