@@ -300,7 +300,10 @@ ensure_image() {
     tag="$IMAGE_NAME:$(sha256sum "$CONTAINERFILE" | cut -c1-12)"
     if ! "$eng" image inspect "$tag" >/dev/null 2>&1; then
         log "building the $tag toolchain image (first time only; takes a few minutes)"
-        "$eng" build -t "$tag" -f "$CONTAINERFILE" "$(dirname "$CONTAINERFILE")" >&2 || return 1
+        # The host's network: a bridge needs Podman's netavark to set up
+        # nftables (and the nft command, not always installed) and would
+        # meet the host's firewall; the build only downloads packages.
+        "$eng" build --network host -t "$tag" -f "$CONTAINERFILE" "$(dirname "$CONTAINERFILE")" >&2 || return 1
     fi
     # podman lists local images as localhost/NAME:TAG.
     for old in $("$eng" images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \

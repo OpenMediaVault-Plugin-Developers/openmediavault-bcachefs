@@ -3,13 +3,15 @@
 # tagged by omv-bcachefs-module; the tag carries a hash of this file, so
 # editing it causes a rebuild.
 #
+# - docker.io/library/debian, not debian: Podman refuses a short name
+#   unless registries.conf names a registry to search, and Debian's doesn't.
 # - trixie, so gcc matches the one Debian and Proxmox kernels are built with.
 # - rustc-web/rust-web-src: trixie's newer rustc (the module needs >= 1.89;
 #   plain rustc is 1.85).
 # - dwarves: pahole, for module BTF like the kernel's own.
 # - bindgen-cli from crates.io: trixie's bindgen 0.71 emits a field named
 #   `gen`, a reserved keyword in Rust 2024, and the build fails.
-FROM debian:trixie
+FROM docker.io/library/debian:trixie
 
 ARG BINDGEN_VERSION=0.73.2
 
